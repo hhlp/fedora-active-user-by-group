@@ -20,12 +20,14 @@ project.
 """
 
 import argparse
+import json
 import logging
 import shutil
 import sys
 import xmlrpc.client
 
 from datetime import datetime
+from urllib.parse import quote
 
 import koji
 import gssapi
@@ -41,6 +43,13 @@ logging.basicConfig()
 log = logging.getLogger("active-user")
 
 terminal_columns = shutil.get_terminal_size().columns
+FASJSON_URL = "https://fasjson.fedoraproject.org/v1"
+FASJSON_PAGE_SIZE = 40
+REQUEST_TIMEOUT = 30
+
+
+class FasError(Exception):
+    """A FASJSON request failed or returned an unexpected response."""
 
 
 def print_info_with_time(info, time):
@@ -83,57 +92,76 @@ def has_valid_kerberos_ticket():
     return False
 
 
-def fetch_json(url, kerberos=False):
+def fetch_json(url):
     """ Fetch given URL, returns JSON data
     """
-    log.debug(f"Fetching {url}, Kerberos: {kerberos}")
-
-    json_data = {}
+    log.debug("Fetching %s", url)
 
     try:
-        if kerberos:
-            if not has_valid_kerberos_ticket():
-                sys.exit(1)
-
-            r = requests.get(url, auth=HTTPKerberosAuth())
-        else:
-            r = requests.get(url)
-
-        json_data = r.json()
-
-    except requests.ConnectionError as err:
+        response = requests.get(url, timeout=REQUEST_TIMEOUT)
+        response.raise_for_status()
+        return response.json()
+    except requests.RequestException as err:
         log.error(f"Failed to fetch {url}: {err}")
-
-        print(err)
-
-        # add empty line after error message to have separation
-        print("")
-
         return False
 
-    return json_data
+
+def _fetch_fas(session, path, *, params=None):
+    log.debug("Querying FASJSON for %s", path)
+    try:
+        response = session.get(f"{FASJSON_URL}/{path}", params=params,
+                               timeout=REQUEST_TIMEOUT)
+        response.raise_for_status()
+        data = response.json()
+    except requests.RequestException as exc:
+        raise FasError(f"{path}: {exc}") from exc
+    if not isinstance(data, dict) or "result" not in data:
+        raise FasError(f"{path}: missing result in FASJSON response")
+    return data
 
 
-def _get_fas_info(username):
-    """ Retrieve user information from FAS.
+def _get_fas_info(session, username):
+    """Retrieve the full profile as exposed by FASJSON."""
+    path = f"users/{quote(username, safe='')}/"
+    profile = _fetch_fas(session, path)["result"]
+    if not isinstance(profile, dict) or not profile.get("username"):
+        raise FasError(f"{path}: unexpected user profile")
+    return profile
 
-    :arg username, the fas username from who we would like to see information
-    """
 
-    log.debug(f'Querying FAS for user: {username}')
-    url = f"https://fasjson.fedoraproject.org/v1/users/{username}/"
+def _get_group_members(session, group):
+    """Collect unique usernames from every page of the group roster."""
+    path = f"groups/{quote(group, safe='')}/members/"
+    members = set()
+    page_number = 1
 
-    # We need to handle Kerberos in fetching URL
-    data = fetch_json(url, True)
+    while True:
+        data = _fetch_fas(session, path, params={
+            "page_number": page_number,
+            "page_size": FASJSON_PAGE_SIZE,
+        })
+        results = data["result"]
+        if not isinstance(results, list):
+            raise FasError(f"{path}: expected a list on page {page_number}")
+        for member in results:
+            username = member.get("username") if isinstance(member, dict) else None
+            if not isinstance(username, str) or not username:
+                raise FasError(f"{path}: missing username on page {page_number}")
+            members.add(username)
 
-    if not data:
-        print("Error querying FAS")
-        sys.exit(1)
-    elif 'result' not in data:
-        print(f"Error querying FAS: {data['message']}")
-        sys.exit(1)
-
-    return data['result']
+        page = data.get("page")
+        if page is None and page_number == 1 and len(results) < FASJSON_PAGE_SIZE:
+            return sorted(members)
+        if not isinstance(page, dict) or page.get("page_number") != page_number:
+            raise FasError(f"{path}: missing or invalid pagination on page {page_number}")
+        total_pages = page.get("total_pages")
+        if type(total_pages) is not int or total_pages < 0:
+            raise FasError(f"{path}: invalid total_pages on page {page_number}")
+        if not results and page_number < total_pages:
+            raise FasError(f"{path}: empty page {page_number} before the end")
+        if page_number >= total_pages:
+            return sorted(members)
+        page_number += 1
 
 
 def _get_koji_history(username):
@@ -168,6 +196,7 @@ def _get_koji_history(username):
     except koji.GenericError as e:
         log.error(f"Koji error for user {username}: {e}")
         print("   Error querying Koji")
+        return False
 
 
 def _get_bodhi_history(username):
@@ -210,7 +239,7 @@ def _get_fedmsg_history(username):
 
     if not data:
         print("   Error querying Fedmsg")
-        return
+        return False
 
     for entry in data['raw_messages']:
         print_info_with_time(entry['meta']['subtitle'],
@@ -242,13 +271,13 @@ def _get_last_email_list(email):
     print('Last emails on Fedora mailing lists:')
     log.debug(f'Searching activity for {email} on the Fedora mailing lists')
     url = ("https://lists.fedoraproject.org/archives/api/sender/"
-           f"{email}/emails/")
+           f"{quote(email, safe='@')}/emails/")
 
     data = fetch_json(url)
 
     if not data:
         print("   Error querying Fedora mailing lists")
-        return
+        return False
 
     if not data["count"]:
         print("   No activity found on Fedora mailing lists")
@@ -334,51 +363,115 @@ def _get_bugzilla_history(email, fas_info, all_comments=False):
     except xmlrpc.client.Fault as e:
         print(f"There was an error querying for '{email}':")
         print(e)
+        return False
+
+
+def _run_activity_check(label, check, *values, group_mode):
+    if not group_mode:
+        check(*values)
+        return True
+
+    # An error in a legacy activity check must not abort the rest of the group.
+    try:
+        return check(*values) is not False
+    except Exception as exc:
+        log.debug("Activity check failed", exc_info=True)
+        print(f"   Error querying {label}: {exc}")
+        return False
+
+
+def _report_activity(args, username=None, fas_info=None):
+    checks = []
+    if username:
+        if not args.nokoji:
+            checks.append(("Koji", _get_koji_history, (username,)))
+        if not args.nobodhi:
+            checks.append(("Bodhi", _get_bodhi_history, (username,)))
+        if not args.nofedmsg:
+            checks.append(("Fedmsg", _get_fedmsg_history, (username,)))
+
+    fas_info = fas_info or {}
+    emails = fas_info.get("emails") or []
+    email = args.email or (emails[0] if emails else None)
+    bugemail = fas_info.get("rhbzemail") or email
+
+    if not args.nolists:
+        if email:
+            checks.append(("mailing lists", _get_last_email_list, (email,)))
+        elif args.group:
+            print("   Mailing list check skipped (no email available).")
+    if not args.nobz:
+        if bugemail:
+            checks.append(("Bugzilla", _get_bugzilla_history,
+                           (bugemail, fas_info, args.all_comments)))
+        elif args.group:
+            print("   Bugzilla check skipped (no email available).")
+
+    success = True
+    for label, check, values in checks:
+        if not _run_activity_check(label, check, *values,
+                                   group_mode=bool(args.group)):
+            success = False
+    return success
+
+
+def _report_group(session, args):
+    members = _get_group_members(session, args.group)
+    print(f"FAS group {args.group}: {len(members)} member(s)")
+
+    success = True
+    for index, username in enumerate(members, start=1):
+        print(f"\n=== {username} ({index}/{len(members)}) ===")
+        profile = {}
+        try:
+            profile = _get_fas_info(session, username)
+        except FasError as exc:
+            print(f"   Error querying FASJSON profile: {exc}")
+            success = False
+        else:
+            print("FASJSON profile:")
+            print(json.dumps(profile, indent=2, ensure_ascii=False, sort_keys=True))
+
+        if not _report_activity(args, username, profile):
+            success = False
+
+    return 0 if success else 1
 
 
 def main():
-    """ The main function."""
     parser = setup_parser()
     args = parser.parse_args()
+
+    if args.group == "":
+        parser.error("--group requires a nonempty group name")
+    if args.group and (args.email is not None or args.nofas):
+        parser.error("--group cannot be used with --email or --nofas")
 
     if args.debug:
         log.setLevel(logging.DEBUG)
     elif args.verbose:
         log.setLevel(logging.INFO)
 
-    fas_info = {}
+    if args.username and args.email:
+        print("NOTE: username is enough — e-mail address(es) will be "
+              "fetched from the FAS.")
 
-    if args.username:
-        if args.email:
-            print("NOTE: username is enough — e-mail address(es) will be "
-                  "fetched from the FAS.")
+    profile = {}
+    if args.group or (args.username and not args.nofas):
+        if not has_valid_kerberos_ticket():
+            return 1
+        try:
+            with requests.Session() as session:
+                session.auth = HTTPKerberosAuth()
+                if args.group:
+                    return _report_group(session, args)
+                profile = _get_fas_info(session, args.username)
+        except FasError as exc:
+            print(f"Error querying FASJSON: {exc}", file=sys.stderr)
+            return 1
 
-        if not args.nofas:
-            fas_info = _get_fas_info(args.username)
-        if not args.nokoji:
-            _get_koji_history(args.username)
-        if not args.nobodhi:
-            _get_bodhi_history(args.username)
-        if not args.nofedmsg:
-            _get_fedmsg_history(args.username)
-
-    if args.email:
-        email = args.email
-    elif 'emails' in fas_info:
-        email = fas_info["emails"][0]
-    else:
-        # no email, our job is done
-        sys.exit(0)
-
-    if 'rhbzemail' in fas_info and fas_info['rhbzemail'] is not None:
-        bugemail = fas_info["rhbzemail"]
-    else:
-        bugemail = email
-
-    if not args.nolists:
-        _get_last_email_list(email)
-    if not args.nobz:
-        _get_bugzilla_history(bugemail, fas_info, args.all_comments)
+    _report_activity(args, args.username, profile)
+    return 0
 
 
 def setup_parser():
@@ -389,8 +482,10 @@ def setup_parser():
     parser = argparse.ArgumentParser(
         prog="fedora-active-user")
     # General connection options
-    parser.add_argument('-u', '--user', dest="username",
-                        help="FAS username")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument('-u', '--user', dest="username", help="FAS username")
+    target.add_argument('-g', '--group', metavar="GROUP",
+                        help="Report FAS profiles and activity for all group members")
     parser.add_argument('--email', dest="email",
                         help="Bugzilla email looked for")
     parser.add_argument('--nofas', action='store_true',
