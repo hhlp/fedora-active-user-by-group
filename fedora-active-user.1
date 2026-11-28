@@ -2,7 +2,8 @@
 .SH NAME
 fedora-active-user \- manual page for fedora-active-user 2026.04
 .SH DESCRIPTION
-usage: fedora-active-user [\-h] [\-\-user USERNAME] [\-\-email EMAIL] [\-\-nofas]
+usage: fedora-active-user [\-h] [\-\-user USERNAME | \-\-group GROUP]
+[\-\-email EMAIL] [\-\-nofas]
 [\-\-nokoji] [\-\-nolists] [\-\-nobodhi] [\-\-nobz]
 [\-\-nofedmsg] [\-\-all\-comments] [\-\-verbose] [\-\-debug]
 .SS "options:"
@@ -12,6 +13,12 @@ show this help message and exit
 .TP
 \fB\-\-user\fR USERNAME
 FAS username (preferred)
+.TP
+\fB\-g\fR, \fB\-\-group\fR GROUP
+Report each FAS group member's visible profile and recent Fedora activity.
+Members without recent activity are included. Group mode requires a valid
+Fedora Kerberos ticket and is incompatible with
+\fB\-\-user\fR, \fB\-\-email\fR, and \fB\-\-nofas\fR.
 .TP
 \fB\-\-email\fR EMAIL
 Bugzilla email looked for
