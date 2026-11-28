@@ -53,6 +53,7 @@ GROUP_PROFILE_FIELDS = (
     ("locale", "Locale"),
     ("surname", "Surname"),
     ("timezone", "Time zone"),
+    ("emails", "Emails"),
 )
 
 
@@ -441,7 +442,7 @@ def _print_group_profile(profile):
         value = profile.get(field)
         if field == "creation" and value:
             value = value.replace("T", " ", 1)
-        elif field == "ircnicks" and value:
+        elif isinstance(value, list):
             value = ", ".join(value)
         # Keep account-supplied text on one line and strip terminal controls.
         value = "".join(char if char.isprintable() else " "
@@ -463,7 +464,7 @@ def _report_group(session, args):
     users = sorted(members | (sponsors or set()))
     fields = ("username", *(field for field, _ in GROUP_PROFILE_FIELDS))
     if args.activity:
-        fields += ("emails", "rhbzemail")
+        fields += ("rhbzemail",)
 
     success = sponsors is not None
     for username in users:

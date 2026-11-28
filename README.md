@@ -42,8 +42,8 @@ the group's sponsor roster. The header shows both counts. Each account
 appears once, with its role marked as `Member`, `Member and sponsor`, or
 `Sponsor only`. The profile is shown as labeled text with the username,
 account creation, given name, display name, IRC nicknames, locale,
-surname, and time zone. Empty fields and fields hidden by Fedora's
-[profile privacy rules](https://fasjson.fedoraproject.org/docs/v1/)
+surname, time zone, and email addresses. Empty fields and fields hidden
+by Fedora's [profile privacy rules](https://fasjson.fedoraproject.org/docs/v1/)
 appear as `—`.
 
 Group mode requires a valid Kerberos ticket and makes one profile
