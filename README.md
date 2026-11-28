@@ -37,9 +37,12 @@ python3 fedora_active_user.py --user USERID
 python3 fedora_active_user.py --email EMAIL
 ```
 
-`--group` (or `-g`) reads every page of the group roster and reports each
-member, including those with no recent activity. Each entry includes all
-fields returned by the [FASJSON v1 user endpoint](https://fasjson.fedoraproject.org/docs/v1/).
+`--group` (or `-g`) reads every page of the member roster and queries
+the group's sponsor roster. The header shows both counts. Each account
+appears once, with its role marked as `Member`, `Member and sponsor`, or
+`Sponsor only`. The report includes accounts with no recent activity.
+Each entry includes all fields returned by the
+[FASJSON v1 user endpoint](https://fasjson.fedoraproject.org/docs/v1/).
 The fields visible to your ticket depend on Fedora's profile privacy rules.
 The mailing-list check uses the first available FAS email. Bugzilla uses
 the dedicated Bugzilla address when available and otherwise uses the first
@@ -47,10 +50,12 @@ FAS email. A check that needs an unavailable email is shown as skipped.
 
 Group mode requires a valid Kerberos ticket and accepts the activity
 switches `--nokoji`, `--nobodhi`, `--nofedmsg`, `--nolists`, and `--nobz`.
-It makes one profile request per member plus requests to the enabled
+It makes one profile request per account plus requests to the enabled
 activity services, so large groups can take time. A failed profile or
 activity lookup is displayed in the report and gives the command a
-nonzero exit status after it attempts the remaining checks and members.
+nonzero exit status after it attempts the remaining checks and accounts.
+If the sponsor lookup fails, the report continues with the member
+roster, marks sponsor status as unknown, and exits with a nonzero status.
 
 To get just the profiles for a group, disable the activity checks:
 
