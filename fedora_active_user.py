@@ -20,7 +20,6 @@ project.
 """
 
 import argparse
-import json
 import logging
 import shutil
 import sys
@@ -46,6 +45,16 @@ terminal_columns = shutil.get_terminal_size().columns
 FASJSON_URL = "https://fasjson.fedoraproject.org/v1"
 FASJSON_PAGE_SIZE = 40
 REQUEST_TIMEOUT = 30
+GROUP_PROFILE_FIELDS = (
+    ("creation", "Account created"),
+    ("givenname", "Given name"),
+    ("human_name", "Display name"),
+    ("ircnicks", "IRC nicknames"),
+    ("locale", "Locale"),
+    ("surname", "Surname"),
+    ("timezone", "Time zone"),
+    ("emails", "Emails"),
+)
 
 
 class FasError(Exception):
@@ -106,10 +115,11 @@ def fetch_json(url):
         return False
 
 
-def _fetch_fas(session, path, *, params=None):
+def _fetch_fas(session, path, *, params=None, fields=()):
     log.debug("Querying FASJSON for %s", path)
+    headers = {"X-Fields": "{" + ",".join(fields) + "}"} if fields else None
     try:
-        response = session.get(f"{FASJSON_URL}/{path}", params=params,
+        response = session.get(f"{FASJSON_URL}/{path}", params=params, headers=headers,
                                timeout=REQUEST_TIMEOUT)
         response.raise_for_status()
         data = response.json()
@@ -120,10 +130,10 @@ def _fetch_fas(session, path, *, params=None):
     return data
 
 
-def _get_fas_info(session, username):
-    """Retrieve the full profile as exposed by FASJSON."""
+def _get_fas_info(session, username, *, fields=()):
+    """Retrieve the requested profile fields exposed by FASJSON."""
     path = f"users/{quote(username, safe='')}/"
-    profile = _fetch_fas(session, path)["result"]
+    profile = _fetch_fas(session, path, fields=fields)["result"]
     if not isinstance(profile, dict) or not profile.get("username"):
         raise FasError(f"{path}: unexpected user profile")
     return profile
@@ -427,6 +437,19 @@ def _report_activity(args, username=None, fas_info=None):
     return success
 
 
+def _print_group_profile(profile):
+    for field, label in GROUP_PROFILE_FIELDS:
+        value = profile.get(field)
+        if field == "creation" and value:
+            value = value.replace("T", " ", 1)
+        elif isinstance(value, list):
+            value = ", ".join(value)
+        # Keep account-supplied text on one line and strip terminal controls.
+        value = "".join(char if char.isprintable() else " "
+                        for char in (value or "")).strip()
+        print(f"  {label + ':':<16} {value or '—'}")
+
+
 def _report_group(session, args):
     members = _get_group_members(session, args.group)
     try:
@@ -439,9 +462,12 @@ def _report_group(session, args):
     print(f"FAS group {args.group}: {len(members)} member(s), "
           f"{sponsor_count} sponsor(s)")
     users = sorted(members | (sponsors or set()))
+    fields = ("username", *(field for field, _ in GROUP_PROFILE_FIELDS))
+    if args.activity:
+        fields += ("rhbzemail",)
 
     success = sponsors is not None
-    for index, username in enumerate(users, start=1):
+    for username in users:
         if sponsors is None:
             role = "Member (sponsor status unknown)"
         elif username not in sponsors:
@@ -450,19 +476,18 @@ def _report_group(session, args):
             role = "Member and sponsor"
         else:
             role = "Sponsor only"
-        print(f"\n=== {username} ({index}/{len(users)}) ===")
-        print(f"Group role: {role}")
+        print(f"\nUsername: {username}")
+        print(f"  Group role:      {role}")
         profile = {}
         try:
-            profile = _get_fas_info(session, username)
+            profile = _get_fas_info(session, username, fields=fields)
         except FasError as exc:
             print(f"   Error querying FASJSON profile: {exc}")
             success = False
         else:
-            print("FASJSON profile:")
-            print(json.dumps(profile, indent=2, ensure_ascii=False, sort_keys=True))
+            _print_group_profile(profile)
 
-        if not _report_activity(args, username, profile):
+        if args.activity and not _report_activity(args, username, profile):
             success = False
 
     return 0 if success else 1
@@ -476,6 +501,8 @@ def main():
         parser.error("--group requires a nonempty group name")
     if args.group and (args.email is not None or args.nofas):
         parser.error("--group cannot be used with --email or --nofas")
+    if args.activity and not args.group:
+        parser.error("--activity requires --group")
 
     if args.debug:
         log.setLevel(logging.DEBUG)
@@ -515,7 +542,9 @@ def setup_parser():
     target = parser.add_mutually_exclusive_group()
     target.add_argument('-u', '--user', dest="username", help="FAS username")
     target.add_argument('-g', '--group', metavar="GROUP",
-                        help="Report roles, FAS profiles and activity for group members and sponsors")
+                        help="Show profiles and roles for group members and sponsors")
+    parser.add_argument('--activity', action='store_true',
+                        help="Include activity checks in a group report")
     parser.add_argument('--email', dest="email",
                         help="Bugzilla email looked for")
     parser.add_argument('--nofas', action='store_true',

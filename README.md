@@ -40,26 +40,29 @@ python3 fedora_active_user.py --email EMAIL
 `--group` (or `-g`) reads every page of the member roster and queries
 the group's sponsor roster. The header shows both counts. Each account
 appears once, with its role marked as `Member`, `Member and sponsor`, or
-`Sponsor only`. The report includes accounts with no recent activity.
-Each entry includes all fields returned by the
-[FASJSON v1 user endpoint](https://fasjson.fedoraproject.org/docs/v1/).
-The fields visible to your ticket depend on Fedora's profile privacy rules.
-The mailing-list check uses the first available FAS email. Bugzilla uses
-the dedicated Bugzilla address when available and otherwise uses the first
-FAS email. A check that needs an unavailable email is shown as skipped.
+`Sponsor only`. The profile is shown as labeled text with the username,
+account creation, given name, display name, IRC nicknames, locale,
+surname, time zone, and email addresses. Empty fields and fields hidden
+by Fedora's [profile privacy rules](https://fasjson.fedoraproject.org/docs/v1/)
+appear as `—`.
 
-Group mode requires a valid Kerberos ticket and accepts the activity
-switches `--nokoji`, `--nobodhi`, `--nofedmsg`, `--nolists`, and `--nobz`.
-It makes one profile request per account plus requests to the enabled
-activity services, so large groups can take time. A failed profile or
-activity lookup is displayed in the report and gives the command a
-nonzero exit status after it attempts the remaining checks and accounts.
+Group mode requires a valid Kerberos ticket and makes one profile
+request per account. A failed profile lookup is displayed in the report
+and gives the command a nonzero exit status after it attempts the
+remaining accounts.
 If the sponsor lookup fails, the report continues with the member
 roster, marks sponsor status as unknown, and exits with a nonzero status.
 
-To get just the profiles for a group, disable the activity checks:
+Add `--activity` to include the existing activity checks in a group report:
 
 ```sh
-python3 fedora_active_user.py --group GROUP \
-  --nokoji --nobodhi --nofedmsg --nolists --nobz
+python3 fedora_active_user.py --group GROUP --activity
 ```
+
+Use `--nokoji`, `--nobodhi`, `--nofedmsg`, `--nolists`, or `--nobz`
+to disable individual activity checks. The mailing-list check uses
+the first available FAS email. Bugzilla uses the dedicated Bugzilla
+address when available and otherwise uses the first FAS email. A check
+that needs an unavailable email is shown as skipped. If an activity
+lookup fails, the command attempts the remaining checks and exits with
+a nonzero status.

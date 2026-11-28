@@ -3,7 +3,7 @@
 fedora-active-user \- manual page for fedora-active-user 2026.04
 .SH DESCRIPTION
 usage: fedora-active-user [\-h] [\-\-user USERNAME | \-\-group GROUP]
-[\-\-email EMAIL] [\-\-nofas]
+[\-\-email EMAIL] [\-\-activity] [\-\-nofas]
 [\-\-nokoji] [\-\-nolists] [\-\-nobodhi] [\-\-nobz]
 [\-\-nofedmsg] [\-\-all\-comments] [\-\-verbose] [\-\-debug]
 .SS "options:"
@@ -15,11 +15,13 @@ show this help message and exit
 FAS username (preferred)
 .TP
 \fB\-g\fR, \fB\-\-group\fR GROUP
-Report roles, visible FAS profiles, and recent Fedora activity for a group's
-members and sponsors. Each account is reported once, with both roles shown
-when applicable. Group mode requires a valid Fedora Kerberos ticket and is
-incompatible with
+Show roles and selected FAS profile fields as labeled text for a group's
+members and sponsors. Group mode requires a valid Fedora Kerberos ticket
+and is incompatible with
 \fB\-\-user\fR, \fB\-\-email\fR, and \fB\-\-nofas\fR.
+.TP
+\fB\-\-activity\fR
+Include the Fedora activity checks in a group report.
 .TP
 \fB\-\-email\fR EMAIL
 Bugzilla email looked for
