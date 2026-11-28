@@ -129,6 +129,18 @@ def _get_fas_info(session, username):
     return profile
 
 
+def _roster_usernames(results, source):
+    if not isinstance(results, list):
+        raise FasError(f"{source}: expected a list")
+    usernames = set()
+    for entry in results:
+        username = entry.get("username") if isinstance(entry, dict) else None
+        if not isinstance(username, str) or not username:
+            raise FasError(f"{source}: missing username")
+        usernames.add(username)
+    return usernames
+
+
 def _get_group_members(session, group):
     """Collect unique usernames from every page of the group roster."""
     path = f"groups/{quote(group, safe='')}/members/"
@@ -141,17 +153,11 @@ def _get_group_members(session, group):
             "page_size": FASJSON_PAGE_SIZE,
         })
         results = data["result"]
-        if not isinstance(results, list):
-            raise FasError(f"{path}: expected a list on page {page_number}")
-        for member in results:
-            username = member.get("username") if isinstance(member, dict) else None
-            if not isinstance(username, str) or not username:
-                raise FasError(f"{path}: missing username on page {page_number}")
-            members.add(username)
+        members.update(_roster_usernames(results, f"{path} page {page_number}"))
 
         page = data.get("page")
         if page is None and page_number == 1 and len(results) < FASJSON_PAGE_SIZE:
-            return sorted(members)
+            return members
         if not isinstance(page, dict) or page.get("page_number") != page_number:
             raise FasError(f"{path}: missing or invalid pagination on page {page_number}")
         total_pages = page.get("total_pages")
@@ -160,8 +166,14 @@ def _get_group_members(session, group):
         if not results and page_number < total_pages:
             raise FasError(f"{path}: empty page {page_number} before the end")
         if page_number >= total_pages:
-            return sorted(members)
+            return members
         page_number += 1
+
+
+def _get_group_sponsors(session, group):
+    """Collect unique usernames from the group's unpaginated sponsor roster."""
+    path = f"groups/{quote(group, safe='')}/sponsors/"
+    return _roster_usernames(_fetch_fas(session, path)["result"], path)
 
 
 def _get_koji_history(username):
@@ -417,11 +429,29 @@ def _report_activity(args, username=None, fas_info=None):
 
 def _report_group(session, args):
     members = _get_group_members(session, args.group)
-    print(f"FAS group {args.group}: {len(members)} member(s)")
+    try:
+        sponsors = _get_group_sponsors(session, args.group)
+    except FasError as exc:
+        print(f"Error querying FASJSON sponsors: {exc}", file=sys.stderr)
+        sponsors = None
 
-    success = True
-    for index, username in enumerate(members, start=1):
-        print(f"\n=== {username} ({index}/{len(members)}) ===")
+    sponsor_count = "unknown" if sponsors is None else str(len(sponsors))
+    print(f"FAS group {args.group}: {len(members)} member(s), "
+          f"{sponsor_count} sponsor(s)")
+    users = sorted(members | (sponsors or set()))
+
+    success = sponsors is not None
+    for index, username in enumerate(users, start=1):
+        if sponsors is None:
+            role = "Member (sponsor status unknown)"
+        elif username not in sponsors:
+            role = "Member"
+        elif username in members:
+            role = "Member and sponsor"
+        else:
+            role = "Sponsor only"
+        print(f"\n=== {username} ({index}/{len(users)}) ===")
+        print(f"Group role: {role}")
         profile = {}
         try:
             profile = _get_fas_info(session, username)
@@ -485,7 +515,7 @@ def setup_parser():
     target = parser.add_mutually_exclusive_group()
     target.add_argument('-u', '--user', dest="username", help="FAS username")
     target.add_argument('-g', '--group', metavar="GROUP",
-                        help="Report FAS profiles and activity for all group members")
+                        help="Report roles, FAS profiles and activity for group members and sponsors")
     parser.add_argument('--email', dest="email",
                         help="Bugzilla email looked for")
     parser.add_argument('--nofas', action='store_true',
